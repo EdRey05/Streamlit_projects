@@ -37,11 +37,3 @@ icon = 📝
 status = success
 message = V01 released on Jul 2024
 args = 
-
-[Integra Assist Plus Worklist]
-path = 006_IntegraAssist_worklist
-entry = app.py
-icon = 🛠️
-status = success
-message = v3.0 released on Aug 2025
-args = 

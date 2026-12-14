@@ -1,7 +1,7 @@
 [Streamlit Project Hub v1.1.0](000_App_hub/README.md) launches the local apps and checks server readiness.
 
 
-<h2> 003 - Interactive Kaplan-Meier plotter </h2>
+<h2> 003 - Interactive Kaplan-Meier plotter v11.1.0 </h2>
 
 <details><summary markdown="span"> Expand this to read more...</summary>
     <div class="two-columns">

@@ -6,6 +6,7 @@ Contact:
 Done: CS, FEZF1, GRK7, MSH5, NOS3, NTHL1, RUVBL1, SELPLG, SEMA3A, TNK2, UBR5
 
 App version: 
+    v11.1.0 (Dec 14, 2026): Map events once, report exclusions and skip empty groups without logging patient rows.
     V11 (Mar 14, 2024): Some more exceptions handled. When the clinical and RNA patient IDs do not
                         match, and when there are NaNs in the time to event column. The logging
                         has not been revised yet. 
@@ -15,7 +16,7 @@ App version:
 # Import required libraries
 
 import io
-import logging
+from km_inputs import prepare_cohort, usable_groups
 from typing import List
 from collections import OrderedDict
 
@@ -58,41 +59,6 @@ with st.sidebar:
 
 ###################################################################################################
 
-# Function to setup the logging configuration
-def logging_setup():
-    
-    # Check if logging has already been initialized
-    if "log_created" not in st.session_state:
-        
-        # Configure the logging settings
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-
-        # Create a logger
-        logger = logging.getLogger()
-
-        # Clear the existing log file or create a new empty one
-        open("MyLog.txt", "w").close()
-
-        # Create a file handler
-        file_handler = logging.FileHandler("MyLog.txt")
-        file_handler.setLevel(logging.INFO)
-
-        # Create a formatter and add it to the file handler
-        formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-        file_handler.setFormatter(formatter)
-
-        # Add the file handler to the logger
-        logger.addHandler(file_handler)
-
-        # Log an initial message
-        logger.info(f"Log file created or cleared. \n")
-
-        # Update the run variable so this set up process gets executed only once
-        st.session_state["logger"] = logger
-        st.session_state["log_created"] = True
-
-###################################################################################################
-
 # Function to prompt the user to upload the files if not already uploaded
 def load_input_files(uploaded_files):
 
@@ -103,19 +69,14 @@ def load_input_files(uploaded_files):
     # Load the files available
     if clinical_file is not None:
         
-        # Initialize the logging file 
-        logging_setup()
-        logger = st.session_state["logger"]
 
-        # Load, log and save to the session state the mandatory file
+        # Load and save to the session state the mandatory file
         df_clinical = pd.read_csv(clinical_file, sep="\t", comment="#")
-        logger.info(f"File found: clinical.txt \n")
         st.session_state["df_clinical"] = df_clinical
 
-        # Load, log and save to the session state the optional file if it exists
+        # Load and save to the session state the optional file if it exists
         if RNA_file is not None:
             df_RNA = pd.read_csv(RNA_file, sep="\t")
-            logger.info(f"File found: RNA.txt \n")
             st.session_state["df_RNA"] = df_RNA            
     else:
         st.sidebar.error("A clinical file is required!")
@@ -128,16 +89,12 @@ def load_input_files(uploaded_files):
 
 def file_preprocessing():
 
-    # Get the df(s) and the logger
+    # Get the df(s)
     df_clinical = st.session_state.get("df_clinical")
     df_RNA = st.session_state.get("df_RNA", None)
-    logger = st.session_state.get("logger")
 
     ################### Processing for the clinical dataframe ##################
 
-    # Log the original dataframe
-    logger.info(f"Preview of the original clinical dataset: \n {df_clinical.iloc[:15, :10].to_string()} \n")
-    logger.info(f"Data types of columns in the original clinical dataset: \n {df_clinical.dtypes.to_string()} \n\n")
 
     # Prepare the variable with the reordered column names
     clinical_columns_main = ["PATIENT_ID"]
@@ -166,17 +123,11 @@ def file_preprocessing():
     clinical_columns_ordered = clinical_columns_main + clinical_columns_extra
     df_clinical = df_clinical[clinical_columns_ordered] 
 
-    # Log the re-arranged dataframe
-    logger.info(f"Preview of the pre-processed clinical dataset: \n {df_clinical.iloc[:15, :10].to_string()} \n")
-    logger.info(f"Data types of columns in the pre-processed clinical dataset: \n {df_clinical.dtypes.to_string()} \n\n")
 
     ################### Processing for the RNA dataframe ###################
 
     # If an RNA file was uploaded, then the df is not empty
     if df_RNA is not None:
-        # Log the original dataframe
-        logger.info(f"Preview of the original RNA dataset: \n {df_RNA.iloc[:15, :10].to_string()} \n")
-        logger.info(f"Data types of some columns in the original RNA dataset: \n {df_RNA.iloc[:, :10].dtypes.to_string()} \n\n")
         
         # Drop the "Entrez_Gene_Id" column if exists
         if "Entrez_Gene_Id" in df_RNA.columns:
@@ -200,9 +151,6 @@ def file_preprocessing():
         # Sort Patient IDs and reset the index
         df_RNA = df_RNA.sort_values("PATIENT_ID").reset_index(drop=True)
 
-        # Log the re-arranged dataframe
-        logger.info(f"Preview of the pre-processed RNA dataset: \n {df_RNA.iloc[:15, :10].to_string()} \n")
-        logger.info(f"Data types of some columns in the pre-processed RNA dataset: \n {df_RNA.iloc[:, :10].dtypes.to_string()} \n\n")
 
     ###################
 
@@ -224,9 +172,7 @@ def widget_preparation():
     # Get required variables from the session state
     time_to_event_options = st.session_state.get("time_to_event_options")
     event_observation_options = st.session_state.get("event_observation_options")
-    logger = st.session_state.get("logger")
 
-    logger.info(f"---------------User interaction with the widgets starts here--------------- \n")
 
     # Create the layout for the widgets
     col_1_row_1, col_2_row_1 = st.columns(2, gap="medium")
@@ -278,6 +224,9 @@ def widget_preparation():
     st.session_state["sample_fraction"] = sample_percent_slider / 100
     
     # Control the rerun of the plot+excel generation process as not all interactions should trigger it
+    if generate_plot_button:
+        for key in ("logged_figure", "logged_excel", "KM_analysis_output"):
+            st.session_state.pop(key, None)
     if generate_plot_button or "logged_figure" in st.session_state:
         KM_plot_area = col_2_row_14
         
@@ -297,17 +246,12 @@ def widget_preparation():
 
         # Show the download buttons for the current data
         with col_2_row_15:
-            download_plot = st.download_button(label="Download Plot", data=figure_bytes, 
+            st.download_button(label="Download Plot", data=figure_bytes,
                             file_name=plot_filename, type="primary", mime="image/png")
         with col_3_row_15:
-            download_excel = st.download_button(label="Download Raw Data", data=excel_bytes, 
+            st.download_button(label="Download Raw Data", data=excel_bytes,
                             file_name=excel_filename, type="primary",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        # Log the download of any file
-        if download_plot:
-            logger.info(f"A KM plot with the name {plot_filename} has been downloaded \n")
-        if download_excel:
-            logger.info(f"An excel file with the name {excel_filename} has been downloaded \n")
     elif "subgroup_buttons_selection" in st.session_state and st.session_state["subgroup_buttons_selection"] == "Using variable(s)":
         # Show a message to tell the user where the plot will be shown (middle, below the variable repeats)
         with col_2_row_14:
@@ -326,7 +270,6 @@ def time_to_event_dropdown_handler(change):
 
     # Get the required variables from the session state
     df_clinical = st.session_state.get("df_clinical")
-    logger = st.session_state.get("logger")
     time_to_event_output = st.session_state["widget_and_output_areas"][2]
 
     # Clear the output area and return early if the default option is selected back 
@@ -339,8 +282,6 @@ def time_to_event_dropdown_handler(change):
     column_name = change
     if column_name in df_clinical.columns:
         time_column = df_clinical[column_name].dropna()
-        logger.info(f"The user selected: {column_name}     Widget: time_to_event_dropdown. \n")
-        logger.info(f"Original dtype of {column_name}: {df_clinical[column_name].dtype}     Dtype once removing NANs: {time_column.dtype} \n")
         
         # Make histogram of values with altair and handle exceptions
         if time_column.dtype == "object":
@@ -350,7 +291,6 @@ def time_to_event_dropdown_handler(change):
                 time_column = time_column.dropna()
             except:
                 info_str = "Warning: Column type is not numeric."
-                logger.warning("User attention required: The time to event column may not be numerical. \n")
                 
                 with time_to_event_output:
                     time_to_event_output.empty()
@@ -364,12 +304,10 @@ def time_to_event_dropdown_handler(change):
                 alt.Y("count()", title="Patients"),
                 ).properties(width=425, height=325
                 ).configure_axis(labelColor="#3386BD")
-        logger.info(f"A histogram was successfully made and displayed for: {column_name} \n")
             
     else:
         # If the column is not in the df, display an error and stop the app
         info_str = "Warning: Column not found in the dataframe."
-        logger.error("User attention required: The time to event column name was not found in the df. \n")
         
         with time_to_event_output:
             time_to_event_output.empty()
@@ -391,7 +329,6 @@ def event_observation_dropdown_handler(change):
 
     # Get the required variables from the session state
     df_clinical = st.session_state.get("df_clinical")
-    logger = st.session_state.get("logger")
     event_observation_output_1 = st.session_state["widget_and_output_areas"][3]
     event_observation_output_2 = st.session_state["widget_and_output_areas"][4]
     event_observation_output_3 = st.session_state["widget_and_output_areas"][5]
@@ -400,6 +337,8 @@ def event_observation_dropdown_handler(change):
 
     # Clear the output and return early if the default option is selected back 
     if change == "Click here to select...":
+        for key in ("logged_figure", "logged_excel", "cohort", "cohort_signature", "event_0", "event_1"):
+            st.session_state.pop(key, None)
         event_observation_output_1.empty()
         event_observation_output_2.empty()
         event_observation_output_3.empty()
@@ -410,37 +349,18 @@ def event_observation_dropdown_handler(change):
     column_name = change
     if column_name in df_clinical.columns:
         event_column = df_clinical[column_name]
-        logger.info(f"The user selected: {column_name}     Widget: event_observation_dropdown. \n")
-        logger.info(f"Dtype of {column_name}: {df_clinical[column_name].dtype}     Unique value counts: \n\t {event_column.value_counts(dropna=False).to_string()} \n")
 
-        # Make a bar chart for unique values in the column and handle exceptions
-        if event_column.dtype == "object":
-            value_counts = event_column.value_counts(dropna=True)
-            
-            if df_clinical[column_name].nunique() > 10:
-                logger.warning("User attention required: There may be something wrong with the event observation column as there are more than 15 unique values. \n")
-            
-            chart2 = alt.Chart(value_counts.reset_index()).mark_bar().encode(
-                    alt.X(column_name, type="nominal", axis=alt.Axis(labelAngle=0)),
-                    alt.Y("count", title="Patients"),
-                    alt.Color(column_name, scale=alt.Scale(domain=list(value_counts.index), range=alt_colors))
-                    ).properties(width=425, height=325
-                    ).configure_axis(labelColor="#3386BD",
-                    ).configure_legend(disable=True)
-            logger.info(f"A bar chart was successfully made and displayed for: {column_name} \n")
-        else:
-            # If the column is not categorical, show a warning and stop the app
-            info_str = "Warning: Column type is not categorical."
-            logger.warning("User attention required: The event observation column may not be text-based. \n")
-            
-            with event_observation_output_1:
-                event_observation_output_1.empty()
-                st.warning(info_str)
-            st.stop()
+        # Numeric codes and text labels are both categorical event choices.
+        counts = event_column.value_counts(dropna=True).rename("count").reset_index()
+        chart2 = alt.Chart(counts).mark_bar().encode(
+            alt.X(column_name, type="nominal", axis=alt.Axis(labelAngle=0)),
+            alt.Y("count", title="Patients"),
+            alt.Color(column_name, type="nominal", scale=alt.Scale(range=alt_colors))
+        ).properties(width=425, height=325).configure_axis(
+            labelColor="#3386BD").configure_legend(disable=True)
     else:
         # If the selection is not a column in the df, show an error and stop the app
         info_str = "Warning: Column not found in the dataframe."
-        logger.error("User attention required: The event observation column name was not found in the df. \n")
 
         with event_observation_output_1:
             event_observation_output_1.empty()
@@ -453,7 +373,7 @@ def event_observation_dropdown_handler(change):
         st.altair_chart(chart2)
     
     # Get the unique values of the column currently selected    
-    event_options = np.ndarray.tolist(df_clinical[change].unique())
+    event_options = df_clinical[change].dropna().unique().tolist()
 
     # Make subwidgets to specify the event to be observed so we can encode it in binary
     with event_observation_output_2:
@@ -463,15 +383,36 @@ def event_observation_dropdown_handler(change):
         event_observation_output_3.empty()
         event_options_1 = st.multiselect(label="Event (1):", options=event_options)
     
-    # Make a widget to ask the user if they want a curve for the whole dataset or divide it
+    # Save current choices before any subgroup handler reads them.
+    st.session_state["event_0"] = event_options_0
+    st.session_state["event_1"] = event_options_1
+    time_column = st.session_state.get("time_to_event_selection")
+    signature = (time_column, change, tuple(event_options_0), tuple(event_options_1))
+    if signature != st.session_state.get("cohort_signature"):
+        for key in ("logged_figure", "logged_excel", "KM_analysis_output", "cohort"):
+            st.session_state.pop(key, None)
+        st.session_state["cohort_signature"] = signature
+    if not event_options_0 or not event_options_1 or time_column not in df_clinical:
+        st.info("Choose a time column and both event categories to continue.")
+        st.stop()
+    try:
+        cohort, unmapped, invalid = prepare_cohort(
+            df_clinical, time_column, change, event_options_0, event_options_1)
+    except ValueError as error:
+        st.warning(str(error))
+        st.stop()
+    if unmapped or invalid:
+        st.warning(f"Excluded {unmapped} unmapped events and {invalid} invalid durations.")
+    if cohort.empty:
+        st.warning("No usable observations remain.")
+        st.stop()
+    st.session_state["cohort"] = cohort
+
     with event_observation_output_4:
         subgroup_buttons = st.radio(label="Make subgroups?", options=["None", "Using variable(s)"], index=0)
     if subgroup_buttons:
         subgroup_buttons_handler(subgroup_buttons)
     
-    # Save the selected events in the session state
-    st.session_state["event_0"] = event_options_0
-    st.session_state["event_1"] = event_options_1
 
 ###################################################################################################
 
@@ -487,12 +428,10 @@ def subgroup_buttons_handler(change):
     st.session_state["subgroup_buttons_selection"] = change
 
     # Get the required variables from the session state
-    logger = st.session_state.get("logger")
     subgroup_buttons_output = st.session_state["widget_and_output_areas"][7]
     
     # If the user wants to make subgroups, ask the number of variables to use
     if change == "Using variable(s)":
-        logger.info(f"The user selected: Use variable(s)     Widget: subgroup_buttons \n")
         
         # Variables that need to be initialized with specific values/number of items
         st.session_state["column_data"] = ["0", "1", "2", "3", "4"]
@@ -505,7 +444,6 @@ def subgroup_buttons_handler(change):
         variable_number_slider_handler(variable_number_slider)   
     else:
         # If the user doesn't want to make subgroups, don't show the slider 
-        logger.info(f"The user selected: No subgroups     Widget: subgroup_buttons \n")
         subgroup_buttons_output.empty()
         
         # Clear memomory if subgroup were previously made and no longer needed
@@ -522,7 +460,6 @@ def variable_number_slider_handler(change):
     # Get required variables from the session state
     df_clinical = st.session_state.get("df_clinical")
     df_RNA = st.session_state.get("df_RNA")
-    logger = st.session_state.get("logger")
     
     # The only way to make all the widgets independent, their values accesible, and persistent across
     # streamlit re-runs was to repeat the following code (instead of using for loops to dinamically 
@@ -1245,16 +1182,8 @@ def variable_number_slider_handler(change):
         except:
             continue
 
-    # Save and log the updated subgroup information to the session state
+    # Save the updated subgroup information to the session state
     st.session_state["subgroup_info"] = subgroup_info
-    logger.info(f"----------Updated subgroup selections:")
-    for i, subgroup in enumerate(subgroup_info):
-        logger.info(f"Variable {i+1}, df-{subgroup['df']}, column-{subgroup['column']}")
-        logger.info(f"\t Subgroup 1: " + str(subgroup['subgroup_1']) if subgroup['subgroup_1'] is not None else "\t None")
-        logger.info(f"\t Subgroup 2: " + str(subgroup['subgroup_2']) if subgroup['subgroup_2'] is not None else "\t None")
-        logger.info(f"\t Subgroup 3: " + str(subgroup['subgroup_3']) if subgroup['subgroup_3'] is not None else "\t None")
-        logger.info(f"\t Subgroup 4: " + str(subgroup['subgroup_4']) if subgroup['subgroup_4'] is not None else "\t None")
-        logger.info(f"\t Subgroup 5: " + str(subgroup['subgroup_5']) if subgroup['subgroup_5'] is not None else "\t None")
 
 ###################################################################################################
 
@@ -1281,57 +1210,35 @@ def variables_selection_handler(change, repeat):
     event_0 = st.session_state.get("event_0")
     event_1 = st.session_state.get("event_1")
     column_data = st.session_state.get("column_data")
-    logger = st.session_state.get("logger")
     alt_colors = st.session_state.get("alt_colors")
     
     # First check that the event labels have been selected
     if event_0 == [] or event_1 == []:
         return 
 
-    ##### Step 01 
-    # Apply the 0 and 1 labels to the event observed column and filter those values 
-    KM_data_1var = df_clinical.copy()
-    for tag in event_0:
-        KM_data_1var[event_observation_selection] = KM_data_1var[event_observation_selection].replace(tag, "0")
-    for tag in event_1:
-        KM_data_1var[event_observation_selection] = KM_data_1var[event_observation_selection].replace(tag, "1")
+    KM_data_1var = st.session_state["cohort"].copy()
 
-        # Filter the selected 0/1 event labels, transform column to integers and keep only the common first 3 columns 
-        KM_data_1var = KM_data_1var.loc[KM_data_1var[event_observation_selection].isin(["0", "1"])]
-        KM_data_1var[event_observation_selection] = KM_data_1var[event_observation_selection].astype(int)
-
-    # Log the current status of KM_data_1var
-    logger.info(f"[Subgrouping 1st step] The user selected to label -{str(event_0)}- as 0, and -{str(event_1)}- as 1. \n")
-    logger.info(f"[Subgrouping 1st step] Apply 0/1 labels to column {event_observation_selection} on KM_data_1var: \n {KM_data_1var.iloc[:15, :10].to_string()} \n")
-    logger.info(f"[Subgrouping 1st step] Data types of KM_data_1var columns: \n {KM_data_1var.dtypes.to_string()} \n\n")
-    
     ##### Step 02
     # Look for the selected column in either df, as it is not specified within this function
     if change in df_clinical.columns:
-        # Keep only the working columns, log it and extract the column to plot the values
+        # Keep only the working columns and extract the column to plot the values
         KM_data_1var = KM_data_1var[["PATIENT_ID", time_to_event_selection, event_observation_selection, change]]          
-        logger.info(f"[Subgrouping 2nd step] The column {change} -{KM_data_1var.dtypes[change]} dtype- from df_clinical was selected to make subgroups. \n")
         column_data[repeat - 1] = KM_data_1var[change].copy()
         
     # If the column is in df_RNA, joining is required to combine it with the clinical columns
     elif df_RNA is not None and change in df_RNA.columns:
-        # Keep only the working columns from both dfs, log it and extract the column to plot the values
+        # Keep only the working columns from both dfs and extract the column to plot the values
         KM_data_1var = KM_data_1var[["PATIENT_ID", time_to_event_selection, event_observation_selection]]
         df_RNA2 = df_RNA[["PATIENT_ID", change]].copy()
         KM_data_1var = KM_data_1var.merge(df_RNA2, on="PATIENT_ID", how="inner")
-        logger.info(f"[Subgrouping 2nd step] The column {change} -{KM_data_1var.dtypes[change]} dtype- from df_RNA was selected to make subgroups. \n")
         column_data[repeat - 1] = KM_data_1var[change].copy()
 
         # Raise a warning when the patient IDs do not match in the clinical and RNA datasets, causing an empty df
         if len(KM_data_1var) == 0:
-            logger.warning(f"[Subgrouping 2nd step] The merge of datasets produced an empty dataframe, it is likely that the IDs may not match. \n")
             st.error("The merge of datasets produced an empty dataframe, check that the patient IDs match in both datasets. \n")
             st.error("You may need to check the data source or pre-process the datasets to make the IDs consistent before using this app.")
             st.stop()
 
-    # Log the current status of KM_data_1var 
-    logger.info(f"[Subgrouping 2nd step] Keep relevant columns of KM_data_1var and only rows with 0/1 event labels: \n {KM_data_1var.iloc[:15, :10].to_string()} \n")
-    logger.info(f"[Subgrouping 2nd step] Data types of KM_data_1var columns: \n {KM_data_1var.dtypes.to_string()} \n\n")
 
     ##### Step 03
 
@@ -1426,8 +1333,6 @@ def variables_selection_handler(change, repeat):
     # Finally, update the state variable
     st.session_state["KM_data_all"] = KM_data_all.copy()
 
-    # Log the KM_data_all as we add/replace variables/columns of interest 
-    logger.info(f"[Subgrouping 2nd step] Updated KM_data_all with columns of interest: \n {KM_data_all.iloc[:15, :10].to_string()} \n")
 
     return chart3
 
@@ -1448,7 +1353,6 @@ def pass_KM_parameters():
     at_risk_checkbox = st.session_state.get("at_risk_checkbox")
     sample_fraction = st.session_state.get("sample_fraction")
     KM_plot_area = st.session_state["widget_and_output_areas"][9]
-    logger = st.session_state.get("logger")
 
     # Handle missing and required widget inputs before trying to do anything
     if time_to_event_selection == "Click here to select...":
@@ -1461,46 +1365,16 @@ def pass_KM_parameters():
             KM_plot_area.empty()
             st.warning("First select the event observation column!!")
             st.stop()
-    elif event_0 == [] or event_1 == []:
+    elif not event_0 or not event_1:
         with KM_plot_area:
             KM_plot_area.empty()
             st.warning("First select the values to label as 0 and 1 (No event, event)!!")
             st.stop()
     
-    # Check if the time to event column is numerical
-    if df_clinical[time_to_event_selection].dtype == "object":
-        # First try to convert the column to a numeric type and if it fails we show a warning
-        try:
-            df_clinical[time_to_event_selection] = pd.to_numeric(df_clinical[time_to_event_selection], errors="coerce")
-            df_clinical[time_to_event_selection] = df_clinical[time_to_event_selection].dropna()
-        except:
-            st.warning("Warning: Time to Event column is not numeric.")
-            st.stop()
-
-    # If no subgrouping is required, apply the event tags and pass the data to KM_analysis
     if subgroup_buttons_selection == "None":
-        # Apply the selected labels on the event observation column 
-        KM_data = df_clinical.copy()
-        for tag in event_0:
-            KM_data[event_observation_selection] = KM_data[event_observation_selection].replace(tag, "0")
-        for tag in event_1:
-            KM_data[event_observation_selection] = KM_data[event_observation_selection].replace(tag, "1")            
+        KM_data = st.session_state["cohort"][[
+            "PATIENT_ID", time_to_event_selection, event_observation_selection]]
 
-        # Log the current status of KM_data
-        logger.info(f"[No subgroups 1st step] The user selected to label -{str(event_0)}- as 0, and -{str(event_1)}- as 1. \n")
-        logger.info(f"[No subgroups 1st step] Apply 0/1 labels to column {event_observation_selection} on KM_data: \n {KM_data.iloc[:15, :10].to_string()} \n")
-        logger.info(f"[No subgroups 1st step] Data types of KM_data columns: \n {KM_data.dtypes.to_string()} \n\n")
-                
-        # Filter out non-desired values and convert column to numbers for the KM Fitter
-        KM_data = KM_data[["PATIENT_ID", time_to_event_selection, event_observation_selection]]
-        KM_data = KM_data.loc[KM_data[event_observation_selection].isin(["0", "1"])]
-        KM_data = KM_data.dropna(subset=[time_to_event_selection])
-        KM_data[event_observation_selection] = KM_data[event_observation_selection].astype(int)
-
-        # Log the current status of KM_data
-        logger.info(f"[No subgroups 2nd step] Keep relevant columns of KM_data and only rows with 0/1 event labels: \n {KM_data.head(15).to_string()} \n")
-        logger.info(f"[No subgroups 2nd step] Data types of KM_data columns: \n {KM_data.dtypes.to_string()} \n\n")
-        
         # Pass the input parameters to the KM_analysis function and get back the KM object
         KM_subgroups = []           
         KM_analysis_output = KM_analysis(KM_data, KM_subgroups)
@@ -1522,11 +1396,11 @@ def pass_KM_parameters():
         # Get the state variables that only exist if this widget option was selected
         subgroup_info = st.session_state.get("subgroup_info")
         KM_data_all = st.session_state.get("KM_data_all")
+        if KM_data_all is None or KM_data_all.empty or len(KM_data_all.columns) <= 3:
+            st.warning("Select a subgroup variable with usable observations.")
+            st.stop()
         variable_repeats = len(KM_data_all.columns) - 3
 
-        # Log the current status of KM_data_working
-        logger.info(f"[Subgrouping 3rd step] Dataset KM_data_all before applying subgrouping labels: \n {KM_data_all.head(15).to_string()} \n")
-        logger.info(f"[Subgrouping 3rd step] Data types of KM_data_all before applying subgrouping labels: \n {KM_data_all.dtypes.to_string()} \n\n")
         
         # If the subgrouping changes are made multiple times, apply them to a copy of the original df
         KM_data_working = KM_data_all.copy()
@@ -1568,13 +1442,9 @@ def pass_KM_parameters():
                     # Add the correct label to the dictionary
                     if isinstance(value[0], int) and isinstance(value[1], int):
                         correct_group_labels[repeat][key] = f"{value[0]} to {value[1]}"
-                        log_string = f"Subgroup {j}: {value[0]} to {value[1]}"
                     else:
                         correct_group_labels[repeat][key] = f"{value[0]:.2f} to {value[1]:.2f}"
-                        log_string = f"Subgroup {j}: {value[0]:.2f} to {value[1]:.2f}"
 
-                    # Log the ranges corresponding to each subgroup
-                    logger.info(f"[Subgrouping 3rd step] Subgrouping labels applied to variable {repeat+1}---> {log_string}")
 
                     # Remove empty rows on the new column only when there are no more subgroups left
                     if j == 5 or subgroup_dict[f"subgroup_{j+1}"] is None:
@@ -1590,16 +1460,13 @@ def pass_KM_parameters():
                     # Replace the subgroup elements with the new labels
                     KM_data_working[subgroup_dict["column"]] = KM_data_working[subgroup_dict["column"]].replace(element_to_label)
 
-                    # Save and log the labels applied
+                    # Save the labels applied
                     correct_group_labels[repeat][key] = "+".join(value)
-                    logger.info(f"[Subgrouping 3rd step] Subgrouping labels applied to variable {repeat+1}---> Subgroup {j}: {value}")
                     
                     # Filter out rows without any of the selected tags only when we have no more subgroups left
                     if j == 5 or subgroup_dict[f"subgroup_{j+1}"] is None:
                         KM_data_working = KM_data_working[KM_data_working[subgroup_dict["column"]].isin(all_tags_selected)]
                     
-        # Log the updated df
-        logger.info(f"[Subgrouping 3rd step] Dataset KM_data_working after applying subgrouping labels: \n {KM_data_working.head(15).to_string()} \n")
         ########
         # Once all labels have been applied to each column, make the subgroups
 
@@ -1630,14 +1497,14 @@ def pass_KM_parameters():
             # Add the subset to the KM_subgroups dictionary
             KM_subgroups[tuple(combination)] = subset
 
-        # Log the subgroups created
-        logger.info(f"[Subgrouping 3rd step] Subgroups made from the dataset:\n")
-        for combination, subgroup in KM_subgroups.items():
-            logger.info(f"Subgroup label: {combination}")
-            logger.info(f"\n{subgroup.head(10)}\n")
-        
-        ########
-                
+        KM_subgroups, skipped = usable_groups(KM_subgroups, time_to_event_selection,
+                                              event_observation_selection)
+        if not KM_subgroups:
+            st.warning("No subgroup contains usable observations.")
+            st.stop()
+        if skipped:
+            st.warning(f"Skipped {skipped} empty subgroup combinations.")
+
         # Finally, pass the input parameters to the KM_analysis function and get back the KM object
         KM_analysis_output = KM_analysis(KM_data_working, KM_subgroups)
 
@@ -1695,7 +1562,6 @@ def KM_analysis(KM_data, KM_subgroups):
     current_event_column = KM_data.columns[2]
 
     # Get the required variables from the session state
-    logger = st.session_state.get("logger")
     subgroup_buttons_selection = st.session_state.get("subgroup_buttons_selection")
 
     # Use the whole dataset when no groups were made
@@ -1707,9 +1573,6 @@ def KM_analysis(KM_data, KM_subgroups):
         # Generate the plot using the specified columns
         KMF_object.fit(durations=KM_data[current_time_column], event_observed=KM_data[current_event_column])
 
-        # Log part of the curve to verify the data was passed correctly
-        logger.info(f"[No Subgroups 3rd step] The KM Fitter succesfully calculated the probabilities and made the plot. \n")
-        logger.info(f"[No Subgroups 3rd step] Calculated survival function: \n {KMF_object.survival_function_.head(7).to_string()} \n ... \n {KMF_object.survival_function_.tail(7).to_string()} \n\n")
 
     # Make a fit for every subset provided (based on the number of groups and subgroups made
     else:
@@ -1718,21 +1581,13 @@ def KM_analysis(KM_data, KM_subgroups):
         
         # Create an empty dictionary to store the KaplanMeierFitter objects
         KMF_object = {}
-        logger.info(f"[Subgrouping 4th step] The KM Fitter succesfully calculated the probabilities. \n")
         
         # Create KaplanMeierFitter objects for each subgroup in KM_subgroups
         for label, subset in KM_subgroups.items():
-            
-            # Remove any rows in the subset with NaN values 
-            subset = subset.dropna()
-
             kmf = KaplanMeierFitter()
             kmf.fit(durations=subset[current_time_column], event_observed=subset[current_event_column])
             KMF_object[label] = kmf
 
-            # Log part of the curve to verify the data was passed correctly
-            logger.info(f"[Subgrouping 4th step] Calculated survival function of: {label}")
-            logger.info(f"\n {kmf.survival_function_.head(7).to_string()} \n ... \n {kmf.survival_function_.tail(7).to_string()} \n\n")
         
     return KMF_object
 
@@ -1742,7 +1597,6 @@ def save_KM_results(generate_plot_button):
 
     # Get the required variables from the session state
     KM_analysis_output = st.session_state.get("KM_analysis_output")
-    logger = st.session_state.get("logger")
     file_count = st.session_state.get("file_count", 1)
 
     # File names for Excel and plot

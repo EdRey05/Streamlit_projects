@@ -19,7 +19,7 @@ path = 003_KM_plotter
 entry = app.py
 icon = 📈
 status = success
-message = V11 released on Mar 2024
+message = v11.1.0 released Dec 14, 2026
 args = 
 
 [Exploratory Data Analysis Tools]

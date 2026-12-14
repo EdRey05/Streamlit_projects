@@ -1,3 +1,7 @@
+## Interactive Kaplan-Meier Plotter v11.1.0 (Dec 14, 2026)
+
+Map events once, report exclusions and skip empty groups without logging patient rows.
+
 # Demo of the app 003_KM_plotter V11
 
 How to use this app (see video below):

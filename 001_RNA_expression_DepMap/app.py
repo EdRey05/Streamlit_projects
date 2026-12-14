@@ -16,6 +16,7 @@ Data source:
     File 2: Model.csv  (Downloaded as: DepMap_CellInfo_23Q4.csv)
 
 App version: 
+    v10.1.0 (Dec 14, 2026): Search literally, validate downloaded data and clear stale previews when selections change.
     V10 (May 27, 2024): Improved the way to request input files from URLs.
 
 '''
@@ -23,7 +24,7 @@ App version:
 
 # Import the required libraries
 
-import os
+from depmap_cache import load_csv, invalidate_preview
 import time
 from typing import List
 import requests
@@ -50,44 +51,25 @@ def get_files():
         directory1 = "https://plus.figshare.com/ndownloader/files/43347204"
         directory2 = "https://plus.figshare.com/ndownloader/files/43746708"
 
-        # Check if files exist in the working directory, otherwise download them
-        if not (os.path.isfile(rna_file) and os.path.isfile(cell_info_file)):
-            
-            status.update(label="Downloading files...")
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3',
-                'Referer': 'https://plus.figshare.com'
-            }
+        status.update(label="Checking local files and downloading missing data...")
+        def fetch(url):
+            return requests.get(url, headers={"Referer": "https://plus.figshare.com"},
+                                stream=True, timeout=(10, 90))
 
-            def download_file(url, local_filename):
-                retries = 3
-                for attempt in range(retries):
-                    try:
-                        response = requests.get(url, headers=headers)
-                        response.raise_for_status()  # Raise HTTPError for bad responses (4xx and 5xx)
-                        with open(local_filename, 'wb') as f:
-                            f.write(response.content)
-                        return True
-                    except requests.exceptions.RequestException as e:
-                        st.error(f'Error on attempt {attempt + 1}: {e}')
-                        if attempt < retries - 1:
-                            time.sleep(2 ** attempt)
-                        else:
-                            return False
+        def get_table(url, filename, required):
+            for attempt in range(3):
+                try:
+                    return load_csv(filename, required, lambda: fetch(url))
+                except (requests.exceptions.RequestException, OSError, ValueError) as error:
+                    if attempt == 2:
+                        st.error(f"Cannot load {filename}: {error}")
+                        st.stop()
+                    time.sleep(2 ** attempt)
 
-            if download_file(directory1, rna_file) and download_file(directory2, cell_info_file):
-                status.update(label="Files downloaded!")
-            else:
-                st.error("Failed to download files after multiple attempts.")
-                st.stop()
-        else:
-            status.update(label="Files found!")
+        RNA_expression = get_table(directory1, rna_file, {"Unnamed: 0"})
+        sample_IDs = get_table(directory2, cell_info_file, {
+            "ModelID", "CellLineName", "OncotreeLineage", "OncotreePrimaryDisease"})
 
-        # Import the csv files into dataframes
-        status.update(label="Importing files...")
-        RNA_expression = pd.read_csv(rna_file)
-        sample_IDs = pd.read_csv(cell_info_file)
-        
         # Sort the IDs by cell line name and get the relevant columns  
         status.update(label="Pre-processing files...")
         sample_IDs = sample_IDs.sort_values(by=["CellLineName"])
@@ -200,7 +182,7 @@ with col_1_row_1:
         # Generate the results df
         search_results = st.session_state["cell_menu"].copy()
         search_results["Keep cell line?"] = False
-        search_results = search_results[search_results["Cell line"].str.contains(st.session_state["search_string"], case=False, na=False)]
+        search_results = search_results[search_results["Cell line"].str.contains(st.session_state["search_string"], case=False, na=False, regex=False)]
 
     elif st.session_state["search_by"] == "Tissue type":
         st.selectbox(key="search_string", label="Select a tissue", options=st.session_state["cell_menu_tissues"], index=0)
@@ -262,8 +244,8 @@ else:
 
 # A widget is displayed to visually track all user selections (loads empty immediately with other widgets in this col-row)
 with col_1_row_1:
-    multiselect_options = [""]+st.session_state["keep_cells_current"]
-    st.multiselect(key="keep_cells_final", label="Your selections:", options=multiselect_options, placeholder="", 
+    multiselect_options = st.session_state["keep_cells_current"]
+    st.multiselect(key="keep_cells_final", label="Your selections:", options=multiselect_options, placeholder="",
                     default=st.session_state.get("keep_cells_current", []))
 
 ###################################################################################################
@@ -286,6 +268,7 @@ def save_to_excel(dataframe, filename='RNA_Results.xlsx'):
 with col_3_row_2:
     preview_button = st.button(label="Preview results", type="primary")
 
+invalidate_preview(st.session_state)
 if preview_button and st.session_state["keep_cells_final"]:
 
     # Clean previous gene selections and plots
@@ -302,6 +285,7 @@ if preview_button and st.session_state["keep_cells_final"]:
     st.session_state["df_to_plot"].insert(0, "Plot?", False)
     
     # Call the function to convert the results df to a xlsx file
+    st.session_state["preview_cells"] = tuple(st.session_state["keep_cells_final"])
     st.session_state["excel_data"] = save_to_excel(st.session_state["extracted_RNA_data"])
 
 # Display a button to download the results when a file has been made 

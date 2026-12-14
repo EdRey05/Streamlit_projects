@@ -159,7 +159,7 @@
 
 <hr>
 
-<h2> 001 - Interactive extraction of RNA Seq data from CCLE/DepMap </h2>
+<h2> 001 - Interactive extraction of RNA Seq data from CCLE/DepMap v10.1.0 </h2>
 
 <details><summary markdown="span"> Expand this to read more...</summary>
     <div class="two-columns">

@@ -3,7 +3,7 @@ path = 001_RNA_expression_DepMap
 entry = app.py
 icon = 🧬
 status = success
-message = V10 released on May 2024
+message = v10.1.0 released Dec 14, 2026
 args = 
 
 [Automated PPTX Reports For PLA Assays]

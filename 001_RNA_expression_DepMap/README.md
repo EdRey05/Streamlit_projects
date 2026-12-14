@@ -1,3 +1,7 @@
+## DepMap RNA Expression Visualizer v10.1.0 (Dec 14, 2026)
+
+Search literally, validate downloaded data and clear stale previews when selections change.
+
 
 # Demo of the app 001_RNA_expression_DepMap V07 (V08 works the same but gets the newest files instead)
 

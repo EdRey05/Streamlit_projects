@@ -5,6 +5,7 @@ Contact:
     eduardo_reyes09@hotmail.com
 
 App version: 
+    v6.1.0 (Dec 14, 2026): Use any ZIP name with a top-level Data folder. Each run has private outputs and includes the final slide.
     V06 (Dec 04, 2023): Implemented a way to prepare 1 or 2 pptx in case only one approach (T or FM)
                         was used to quantify, or both. Added progress widgets, and improved dividers.
 
@@ -14,11 +15,11 @@ App version:
 # Import required libraries
 
 import os
-import glob
-from zipfile import ZipFile
-import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from hashlib import sha256
+from zipfile import ZipFile, BadZipFile
 import pandas as pd
-import time
 import streamlit as st
 from streamlit_option_menu import option_menu
 
@@ -61,40 +62,25 @@ def change_pages():
     else:
         load_third_page() 
 
-    # Get the working directory for all functions to write files to it, and download the blank pptx template
-    st.session_state["current_directory"] = os.path.dirname(os.path.realpath(__file__))
-    st.session_state["template_pptx"] = os.path.join(st.session_state["current_directory"], "Template.pptx")
-    if not os.path.exists(st.session_state["template_pptx"]):
-        template_dir = "https://github.com/EdRey05/Streamlit_projects/raw/main/002_Automated_PPTX_PLA/Template.pptx"
-        urllib.request.urlretrieve(template_dir, st.session_state["template_pptx"])
+TEMPLATE = str(Path(__file__).with_name("Template.pptx"))
 
-###################################################################################################
 
-# Function to process the input files
+def process_files(T_and_FM, uploaded_file, directory):
+    uploaded_file.seek(0)
+    with ZipFile(uploaded_file) as archive:
+        archive.extractall(directory)
 
-@st.cache_data(show_spinner=False)
-def process_files(T_and_FM):
+    data_folder = Path(directory) / "Data"
+    if not data_folder.is_dir():
+        raise ValueError("The ZIP needs a top-level Data folder.")
+    all_csv_files = sorted(data_folder.rglob("Quantification/Results.csv"))
+    if not all_csv_files:
+        raise ValueError("Missing Quantification/Results.csv under Data.")
 
-    # Extract all the folder structure and files of the zip file provided by the user
-    with ZipFile(st.session_state["data_zipfile"], 'r') as zip:
-        zip.extractall()
-
-    # The unzipping takes several seconds, so we wait for the folder to appear
-    while not "Data" in os.listdir():
-        time.sleep(1)
-
-    # Walk through the Data folder to find all csv files
-    data_folder = os.path.join(st.session_state["current_directory"], "Data")
-    extension_wanted = "*.csv"
-    all_csv_files = [file
-                    for path, subdir, files in os.walk(data_folder)
-                    for file in glob.glob(os.path.join(path, extension_wanted))]
-
-    # Make list with names and paths of the experimental conditions (according to the number of csv files found above)
     exp_conditions_info = []
     
     for csv_file in all_csv_files:
-        csv_root_folder = os.path.normpath(csv_file).split(os.path.sep + "Data" + os.path.sep)[1].split(os.path.sep + "Quantification")[0]
+        csv_root_folder = str(csv_file.parent.parent.relative_to(data_folder))
         exp_conditions_info.append([csv_root_folder, csv_file])
 
     # We will store all the information of the images to insert to the ppt here
@@ -105,6 +91,8 @@ def process_files(T_and_FM):
         
         # Read the csv file for the current experimental condition
         results_table = pd.read_csv(condition_info[1])
+        if results_table.empty:
+            raise ValueError(f"No results for {condition_info[0]}.")
 
         # Make some edits for easier manipulation and sorting of the subtitles, folders and ROI names
         results_table["Image used"] = results_table["Image used"].str.replace("MAX_","")
@@ -124,24 +112,31 @@ def process_files(T_and_FM):
             ROI_title = condition_info[0]
             ROI_subtitle = row["Image used"]
             ROI_name = str(row["Cell quantified"])
-            ROI_Fluorescence_image = condition_info[1].replace(os.path.join("Quantification", "Results.csv"), 
-                                        os.path.join("Cropped cells", "Fluorescence", ROI_subtitle, ROI_name+"_2.jpg"))
-            # For now the image and counts will be set to None when only one approach is used (new feature)
-            # This allows us to use the same code in the function that makes the slides 
+            if not ROI_subtitle or Path(ROI_subtitle).name != ROI_subtitle or ROI_subtitle == "..":
+                raise ValueError("Invalid image name in Results.csv.")
+            cropped = condition_info[1].parent.parent / "Cropped cells"
+
+            def image_path(kind, suffix):
+                path = cropped / kind / ROI_subtitle / (ROI_name + suffix)
+                if not path.is_file():
+                    raise ValueError(f"Missing image: {path.relative_to(data_folder)}")
+                return str(path)
+
+            ROI_Fluorescence_image = image_path("Fluorescence", "_2.jpg")
             if T_and_FM == "Thresholding only":
-                ROI_Tcount_image = ROI_Fluorescence_image.replace("Fluorescence", "T_Particles").replace("_2.jpg", "_1.jpg")
+                ROI_Tcount_image = image_path("T_Particles", "_1.jpg")
                 ROI_Tcount = row["Particle count threshold"]
                 ROI_FMcount_image = None
                 ROI_FMcount = None
             elif T_and_FM == "Find Maxima only":
                 ROI_Tcount_image = None
                 ROI_Tcount = None
-                ROI_FMcount_image = ROI_Fluorescence_image.replace("Fluorescence", "FM_Particles").replace("_2.jpg", "_1.jpg")
+                ROI_FMcount_image = image_path("FM_Particles", "_1.jpg")
                 ROI_FMcount = row["Particle count maxima"]
             else:
-                ROI_Tcount_image = ROI_Fluorescence_image.replace("Fluorescence", "T_Particles").replace("_2.jpg", "_1.jpg")
+                ROI_Tcount_image = image_path("T_Particles", "_1.jpg")
                 ROI_Tcount = row["Particle count threshold"]
-                ROI_FMcount_image = ROI_Fluorescence_image.replace("Fluorescence", "FM_Particles").replace("_2.jpg", "_1.jpg")
+                ROI_FMcount_image = image_path("FM_Particles", "_1.jpg")
                 ROI_FMcount = row["Particle count maxima"]
 
             all_info_for_slides.append([ROI_title, ROI_subtitle, ROI_Fluorescence_image, ROI_name, ROI_Tcount_image, ROI_Tcount, ROI_FMcount_image, ROI_FMcount])
@@ -173,13 +168,15 @@ def process_files(T_and_FM):
         # Always attach the cell/ROI, could be at the same group/slide with others, or to a empty temp slide
         temp_slide.append(info)
 
+    if temp_slide:
+        all_slides_content.append(temp_slide)
     return all_slides_content
 
 ###################################################################################################
 
 # Function to generate the presentations and pass the slide maker the content it should insert 
 
-def generate_pptxs(all_slides_content, T_and_FM):
+def generate_pptxs(all_slides_content, T_and_FM, directory):
 
     # This function makes a presentation for the Thresholding and Find Maxima approaches
     # If only one approach was used, this function will make only one presentation
@@ -191,7 +188,7 @@ def generate_pptxs(all_slides_content, T_and_FM):
     if T_and_FM == "Both" or T_and_FM == "Thresholding only":
 
         # Open the presentation uploaded by the user
-        presentation_T = Presentation(st.session_state["template_pptx"])
+        presentation_T = Presentation(TEMPLATE)
 
         # Initialize the progress bar
         with col_1_row_3:
@@ -218,7 +215,7 @@ def generate_pptxs(all_slides_content, T_and_FM):
                 T_progress.progress((i+1)/len(all_slides_content), text=f'Making Thresholding presentation (slide {i+1} of {len(all_slides_content)})')
 
         # Finally, save this summary presentation after all slides have been created
-        presentation_T.save(os.path.join(st.session_state["current_directory"], "Summary_results_T.pptx"))
+        presentation_T.save(os.path.join(directory, "Summary_results_T.pptx"))
 
     #####
 
@@ -226,7 +223,7 @@ def generate_pptxs(all_slides_content, T_and_FM):
     if T_and_FM == "Both" or T_and_FM == "Find Maxima only":
 
         # Open the presentation uploaded by the user
-        presentation_FM = Presentation(st.session_state["template_pptx"])
+        presentation_FM = Presentation(TEMPLATE)
         
         # Initialize the progress bar
         with col_2_row_3:
@@ -253,7 +250,7 @@ def generate_pptxs(all_slides_content, T_and_FM):
                 FM_progress.progress((i+1)/len(all_slides_content), text=f'Making Find Maxima presentation (slide {i+1} of {len(all_slides_content)})')
 
         # Finally, save this summary presentation after all slides have been created
-        presentation_FM.save(os.path.join(st.session_state["current_directory"], "Summary_results_FM.pptx"))
+        presentation_FM.save(os.path.join(directory, "Summary_results_FM.pptx"))
 
 ###################################################################################################
 
@@ -404,41 +401,36 @@ def load_first_page():
     with col_1_row_2:
         st.session_state["start_button"] = st.button(label="Generate pptx", type="primary")
     
-    # Proceed only when the button to start is pressed and a compressed file has been uploaded
-    if st.session_state["start_button"] and uploaded_file:
-        
-        # Initialize the progress tracker
-        with open(uploaded_file.name, "wb") as f:
-            f.write(uploaded_file.getvalue())
-        st.session_state["data_zipfile"] = os.path.join(os.path.dirname(os.path.abspath(uploaded_file.name)), "Data.zip")
+    key = (sha256(uploaded_file.getbuffer()).digest(), T_and_FM) if uploaded_file else None
+    if key != st.session_state.get("deck_key") or st.session_state["start_button"]:
+        st.session_state.pop("decks", None)
+        st.session_state.pop("deck_key", None)
 
-        # Process the files to extract the information needed to import to the slide generator
-        all_slides_content = process_files(T_and_FM)
-        generate_pptxs(all_slides_content, T_and_FM)
-        
-        # Check if we need to prepare the path for the Thresholding presentation
-        if T_and_FM == "Both" or T_and_FM == "Thresholding only":
-            threholding_file_path = os.path.join(st.session_state["current_directory"], "Summary_results_T.pptx")
-            st.session_state["path1"] = threholding_file_path
+    if st.session_state["start_button"]:
+        if not uploaded_file:
+            st.error("Upload a ZIP first.")
+            return
+        try:
+            with TemporaryDirectory() as directory:
+                slides = process_files(T_and_FM, uploaded_file, directory)
+                generate_pptxs(slides, T_and_FM, directory)
+                codes = {"Both": ("T", "FM"), "Thresholding only": ("T",),
+                         "Find Maxima only": ("FM",)}[T_and_FM]
+                paths = [Path(directory) / f"Summary_results_{code}.pptx" for code in codes]
+                decks = {path.name: path.read_bytes() for path in paths}
+        except (BadZipFile, OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
+            st.error(f"Cannot generate presentations. Check the ZIP and Results.csv: {error}")
+            return
+        st.session_state["decks"] = decks
+        st.session_state["deck_key"] = key
 
-        # Check if we need to prepare the path for the Find Maxima presentation
-        if T_and_FM == "Both" or T_and_FM == "Find Maxima only":    
-            find_maxima_file_path = os.path.join(st.session_state["current_directory"], "Summary_results_FM.pptx")
-            st.session_state["path2"] = find_maxima_file_path
-    
-    # Show the download button if there is a Thresholding pptx -this way the button persists across reruns
-    if "path1" in st.session_state:
-        with col_2_row_2:
-            st.session_state["download1"] = st.download_button(label="Download Threholding file", 
-                               data=open(st.session_state["path1"], "rb").read(), 
-                               file_name="Summary_results_T.pptx")
-
-    # Show the download button if there is a Thresholding pptx -this way the button persists across reruns
-    if "path2" in st.session_state:
-        with col_3_row_2:
-            st.session_state["download2"] = st.download_button(label="Download Find Maxima file",  
-                                            data=open(st.session_state["path2"], "rb").read(), 
-                                            file_name="Summary_results_FM.pptx")
+    for code, label, column in [("T", "Thresholding", col_2_row_2),
+                                ("FM", "Find Maxima", col_3_row_2)]:
+        filename = f"Summary_results_{code}.pptx"
+        decks = st.session_state.get("decks", {})
+        if filename in decks:
+            with column:
+                st.download_button(f"Download {label} file", data=decks[filename], file_name=filename)
 
     return
 
@@ -504,7 +496,7 @@ def load_second_page():
                 This app was created specifically to generate a result's report for experiments of the
                 author's PLA experiments, the only requirement is to upload a compressed zip file. The
                 file must not be heavier than 500 MB (if so, you can edit the config.toml file).
-                Alternatively, you can make multiple compressed files (all named "Data.zip") and run
+                Alternatively, you can make multiple compressed files and run
                 the app for each of them separately.
                 
                 The quantification is done using the following script for ImageJ/Fiji, which is part 
@@ -515,7 +507,7 @@ def load_second_page():
                 To create the zip file, it is recommended to first create a "Data" folder, then create
                 a subfolder for each experimental condition to include, transfer to each subfolder the
                 required files and finally compress the "Data" folder into a .zip file. This way, the
-                zip file will be called "Data" and contain a "Data" folder, which should contain the
+                zip file can have any name and must contain a "Data" folder, which should contain the
                 following:
 
                 </span>
@@ -845,5 +837,6 @@ def load_third_page():
     return
 
 ###################################################################################################
-change_pages()
+if __name__ == "__main__":
+    change_pages()
 ###################################################################################################

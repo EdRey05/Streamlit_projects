@@ -1,3 +1,7 @@
+## Automated PPTX Reports for PLA Assays v6.1.0 (Dec 14, 2026)
+
+Use any ZIP name with a top-level Data folder. Each run has private outputs and includes the final slide.
+
 
 # Demo of the app 002_Automated_PPTX_PLA V06
 

@@ -11,7 +11,7 @@ path = 002_Automated_PPTX_PLA
 entry = app.py
 icon = 📊
 status = success
-message = V06 released on Dec 2023
+message = v6.1.0 released Dec 14, 2026
 args = 
 
 [Interactive Kaplan-Meier Plotter]

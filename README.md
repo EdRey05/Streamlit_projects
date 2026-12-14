@@ -79,7 +79,7 @@
 
 <hr>
 
-<h2> 002 - Automated Power Point generator</h2>
+<h2> 002 - Automated Power Point generator v6.1.0</h2>
 
 <details><summary markdown="span"> Expand this to read more...</summary>
     <div class="two-columns">
